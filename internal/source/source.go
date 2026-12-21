@@ -36,6 +36,8 @@ type Result struct {
 	Aircraft []aircraft.Aircraft
 	// Credits is what the API says is left of the quota, -1 if it does not say.
 	Credits int
+	// Quota is the request limit the API reported, nil if it does not say.
+	Quota *Quota
 }
 
 // Source is a client of one position API.

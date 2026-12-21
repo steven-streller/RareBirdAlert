@@ -122,6 +122,9 @@ func (c *ADSBv2) get(ctx context.Context, url string) (Result, error) {
 		// The body of a refusal explains what to do, so keep it in the error.
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
 		e := statusError(resp)
+		if q := parseQuota(resp.Header); e.Kind == KindRateLimited && e.RetryAfter == 0 && q != nil && q.Remaining == 0 {
+			e.RetryAfter = q.Reset
+		}
 		if msg := strings.TrimSpace(string(raw)); msg != "" {
 			e.Err = fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 		}
@@ -146,7 +149,7 @@ func (c *ADSBv2) get(ctx context.Context, url string) (Result, error) {
 			out = append(out, a)
 		}
 	}
-	return Result{Aircraft: out, Credits: -1}, nil
+	return Result{Aircraft: out, Credits: -1, Quota: parseQuota(resp.Header)}, nil
 }
 
 func (in adsbAircraft) convert(source string, base time.Time) (aircraft.Aircraft, bool) {

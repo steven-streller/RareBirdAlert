@@ -157,7 +157,7 @@ sum by (registration) (sum_over_time({container="rarebirdalert"} | json | event=
 
 | Quelle | Abfrage | Zugang | Liefert |
 |---|---|---|---|
-| adsb.lol | `GET /v2/point/{lat}/{lon}/{radius_nm}` | derzeit ohne Schlüssel, Limits dynamisch | Typ, Kennzeichen, Position, Höhe, Rate |
+| adsb.lol | `GET /v2/point/{lat}/{lon}/{radius_nm}` | ohne Schlüssel, 500 Anfragen am Tag (Stand Dezember 2026) | Typ, Kennzeichen, Position, Höhe, Rate |
 | airplanes.live | dasselbe Format | nicht kommerziell, ohne Zusage, **Kontakt Pflicht** (siehe unten) | wie adsb.lol |
 | OpenSky | `GET /states/all` mit Bounding Box | anonym 400 Credits am Tag, mit OAuth2-Client 4000 | Hex, Rufzeichen, Position, Höhe, Rate, **kein Typ** |
 | Planespotters.net | `GET /pub/photos/hex/{hex}` | ohne Schlüssel, **Kontakt im User-Agent Pflicht** | Foto, Fotograf, Link |
@@ -176,6 +176,12 @@ bringt vor allem Ausfallsicherheit, weniger zusätzliche Abdeckung.
 - **Planespotters-Schlüssel**: Die Photo API kennt keinen. Wer ein Foto zeigt, muss den Fotografen neben dem
   Bild nennen und auf die Foto-Seite verlinken; das tun die Pushes. Das Foto ist als Anhang an der Push
   und die Zeile „Foto: …“ steht im Text.
+- **adsb.lol** nennt sein Kontingent in jeder Antwort (`X-RateLimit-*`). RareBirdAlert verteilt die übrigen
+  Anfragen gleichmäßig bis zum Reset, `poll_interval` ist dann nur die Untergrenze. Bei 500 Anfragen am Tag,
+  einem Flughafen und einer Flotte sind das knapp 6 Minuten. OpenSky wird davon unabhängig abgefragt und
+  liefert die Position. Typ und Kennzeichen kommen aus dem Gedächtnis: Eine seltene Abfrage umfasst 100 NM,
+  und was adsb.lol über ein Flugzeug sagt, gilt 24 Stunden. Fliegt ein Flugzeug der Flotte, wird nur die
+  Flotte alle 90 Sekunden abgefragt, solange mehr als 20 % des Kontingents übrig sind.
 - **OpenSky** zählt Abrufe in Credits. Der Abstand der Abrufe (`opensky_interval`) wird standardmäßig so
   gewählt, dass höchstens 75 % der Tages-Credits über alle Flughäfen verbraucht werden. Ohne Zugang sind das bei
   zwei Flughäfen rund alle 10 Minuten, mit Zugang rund jede Minute. Läuft das Kontingent aus (429), fragt
@@ -345,6 +351,7 @@ User-Key werden nie geloggt.
 | `source.polled` | debug | `source`, `airport`, `aircraft`, `duration_ms` |
 | `source.poll_failed` | warn | `source`, `airport`, `error`, `error_kind`, `http_status`, `consecutive_failures` |
 | `source.recovered` | info | `source`, `since`, `outage_seconds`, `failed_polls` |
+| `source.quota` | info | `source`, `limit`, `remaining`, `reset_in_seconds`, `interval_seconds` |
 | `upstream.outage` | error | `since`, `error` |
 | `upstream.recovered` | info | `since`, `outage_seconds` |
 | `aircraft.approach` | info | `airport`, `hex`, `registration`, `type`, `callsign`, `rule`, `rule_value`, `distance_nm`, `altitude_agl_ft`, `sources`, `decision`, `reason` |
