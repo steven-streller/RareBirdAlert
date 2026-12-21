@@ -278,3 +278,34 @@ func TestADSBv2LookupByRegistrationAndHex(t *testing.T) {
 		t.Errorf("paths = %v", paths)
 	}
 }
+
+func TestADSBv2Quota(t *testing.T) {
+	status, remaining, reset := 200, "499", "47212"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-ratelimit-limit", "500, 500;w=86400")
+		w.Header().Set("x-ratelimit-remaining", remaining)
+		w.Header().Set("x-ratelimit-reset", reset)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"ac":[]}`))
+	}))
+	defer srv.Close()
+	c := NewADSBv2(NameADSBLol, srv.URL, "ua")
+
+	res, err := c.Fetch(context.Background(), Area{RadiusNM: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := res.Quota; q == nil || *q != (Quota{Limit: 500, Remaining: 499, Reset: 47212 * time.Second}) {
+		t.Errorf("quota = %+v", q)
+	}
+
+	reset = "1797897600" // a timestamp, not a duration
+	if res, err = c.Fetch(context.Background(), Area{RadiusNM: 5}); err != nil || res.Quota != nil {
+		t.Errorf("quota = %+v, err = %v", res.Quota, err)
+	}
+
+	status, remaining, reset = 429, "0", "3600"
+	if _, err = c.Fetch(context.Background(), Area{RadiusNM: 5}); RetryAfter(err) != time.Hour {
+		t.Errorf("retry after %s, want the reset of the quota", RetryAfter(err))
+	}
+}

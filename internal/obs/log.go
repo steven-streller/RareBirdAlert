@@ -30,6 +30,7 @@ const (
 	EventSourcePolled         = "source.polled"
 	EventSourcePollFailed     = "source.poll_failed"
 	EventSourceRecovered      = "source.recovered"
+	EventSourceQuota          = "source.quota"
 	EventUpstreamOutage       = "upstream.outage"
 	EventUpstreamRecovered    = "upstream.recovered"
 	EventAircraftApproach     = "aircraft.approach"
@@ -57,7 +58,7 @@ var Events = []string{
 	EventAppStarted, EventAppStopping, EventAppExitDelayed, EventAppPanic, EventAppWarning,
 	EventConfigLoaded, EventConfigInvalid,
 	EventStateRestored, EventStateLoadFailed, EventStateSaveFailed,
-	EventCycleCompleted, EventSourcePolled, EventSourcePollFailed, EventSourceRecovered,
+	EventCycleCompleted, EventSourcePolled, EventSourcePollFailed, EventSourceRecovered, EventSourceQuota,
 	EventUpstreamOutage, EventUpstreamRecovered,
 	EventAircraftApproach, EventAircraftLanded, EventAircraftGoAround, EventAircraftDeparted, EventAircraftLost,
 	EventFlightStarted, EventFlightPosition, EventFlightEnded,

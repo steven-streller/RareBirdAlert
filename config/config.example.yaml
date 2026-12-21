@@ -4,7 +4,8 @@
 # Fehlerstelle. Unbekannte Schlüssel gelten als Fehler.
 
 timezone: Europe/Berlin          # für die Uhrzeiten in Pushes und Meldungen
-poll_interval: 15s               # Abstand der Abrufe bei adsb.lol / airplanes.live, mindestens 5s
+poll_interval: 15s               # Abstand der Abrufe bei adsb.lol / airplanes.live, mindestens 5s;
+                                 # meldet die Quelle ein Kontingent, wird sie seltener gefragt
 # opensky_interval: auto         # auto = aus dem Credit-Budget abgeleitet, oder etwa 60s (mindestens 30s)
 
 # Quellen in Rangfolge: Kennzeichen, Typ und Betreiber kommen aus der ersten

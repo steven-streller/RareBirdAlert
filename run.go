@@ -43,6 +43,20 @@ const (
 	// openSkyBudgetShare is the part of the daily OpenSky credits the auto
 	// interval plans to use.
 	openSkyBudgetShare = 0.75
+	// identityRadiusNM is the query radius for a source that has to be polled
+	// slowly because of its quota. A wide query costs the same as a narrow
+	// one and sees an aircraft long before it begins its approach.
+	identityRadiusNM = 100.0
+	// fleetFollowInterval is the pause between fleet lookups while one of the
+	// aircraft is flying. The engine needs two observations within two
+	// minutes to begin a flight.
+	fleetFollowInterval = 90 * time.Second
+	// fleetFollowFor is how long after its last sighting an aircraft of the
+	// fleet still counts as flying for fleetFollowInterval.
+	fleetFollowFor = 10 * time.Minute
+	// fleetReserve is the part of a quota that following the fleet leaves
+	// for the regular polls.
+	fleetReserve = 0.2
 )
 
 // fleetFeed is the place of the fleet lookup among the feeds of a source,
@@ -92,7 +106,11 @@ type app struct {
 
 	feeds    map[string]map[string]feed // source -> airport -> last answer
 	lastPoll map[string]time.Time
-	health   map[string]*health
+	// lastFleet is the last fleet lookup of each source.
+	lastFleet map[string]time.Time
+	quotas    map[string]quota
+	identity  *identities
+	health    map[string]*health
 
 	lastAnyOK     time.Time
 	outageError   error
@@ -123,6 +141,9 @@ func newApp(set settings, logger *slog.Logger, met *obs.Metrics, clock func() ti
 		opensky:   source.NewOpenSky(set.OpenSkyURL, set.OpenSkyTokenURL, set.OpenSkyID, set.OpenSkySecret, ua),
 		feeds:     map[string]map[string]feed{},
 		lastPoll:  map[string]time.Time{},
+		lastFleet: map[string]time.Time{},
+		quotas:    map[string]quota{},
+		identity:  newIdentities(),
 		health:    map[string]*health{},
 		pending:   map[string]pushover.Message{},
 		lastAnyOK: clock(),
@@ -393,7 +414,7 @@ func (a *app) interval(name string) time.Duration {
 	if name == source.NameOpenSky {
 		return a.openSkyInterval()
 	}
-	return a.cfg.PollInterval
+	return max(a.cfg.PollInterval, a.quotas[name].interval(a.requestsPerRound(), a.clock()))
 }
 
 // maxAge is how old data of a source may be to still count as current.
@@ -418,12 +439,15 @@ type fetched struct {
 func (a *app) poll(ctx context.Context) {
 	now := a.clock()
 
-	var due []string
+	var due, dueFleet []string
 	for _, name := range a.cfg.Sources {
 		if h := a.health[name]; h != nil && now.Before(h.blockedUntil) {
 			continue
 		}
 		if last, ok := a.lastPoll[name]; ok && now.Sub(last) < a.interval(name)-time.Second {
+			if a.followFleet(name, now) {
+				dueFleet = append(dueFleet, name)
+			}
 			continue
 		}
 		due = append(due, name)
@@ -434,13 +458,22 @@ func (a *app) poll(ctx context.Context) {
 		results []fetched
 		wg      sync.WaitGroup
 	)
-	for _, name := range due {
-		a.lastPoll[name] = now
+	for _, name := range append(slices.Clone(due), dueFleet...) {
+		fleetOnly := slices.Contains(dueFleet, name)
+		if !fleetOnly {
+			a.lastPoll[name] = now
+		}
+		a.lastFleet[name] = now
+		wide := a.paced(name, now)
 		src := a.sources[name]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i, ap := range a.cfg.Airports {
+			polled := a.cfg.Airports
+			if fleetOnly {
+				polled = nil
+			}
+			for i, ap := range polled {
 				if i > 0 {
 					select {
 					case <-ctx.Done():
@@ -448,8 +481,12 @@ func (a *app) poll(ctx context.Context) {
 					case <-time.After(requestGap):
 					}
 				}
+				radius := ap.RadiusNM + areaMarginNM
+				if wide {
+					radius = max(radius, identityRadiusNM)
+				}
 				started := time.Now()
-				res, err := src.Fetch(ctx, source.Area{Lat: ap.Lat, Lon: ap.Lon, RadiusNM: ap.RadiusNM + areaMarginNM})
+				res, err := src.Fetch(ctx, source.Area{Lat: ap.Lat, Lon: ap.Lon, RadiusNM: radius})
 				mu.Lock()
 				results = append(results, fetched{source: src.Name(), airport: ap, res: res, err: err, took: time.Since(started)})
 				mu.Unlock()
@@ -461,10 +498,12 @@ func (a *app) poll(ctx context.Context) {
 			if !ok || len(a.cfg.Fleet.Aircraft) == 0 {
 				return
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(requestGap):
+			if len(polled) > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(requestGap):
+				}
 			}
 			started := time.Now()
 			res, err := lookupFleet(ctx, lookup, a.cfg.Fleet)
@@ -527,7 +566,7 @@ func (a *app) poll(ctx context.Context) {
 	a.saveState(now)
 
 	obs.Log(a.log, slog.LevelDebug, obs.EventCycleCompleted, "cycle completed",
-		slog.Int("sources_polled", len(due)), slog.Int("tracks", len(a.state.Tracks)))
+		slog.Int("sources_polled", len(due)+len(dueFleet)), slog.Int("tracks", len(a.state.Tracks)))
 }
 
 // fleetLookup is a source that can find single aircraft wherever they are.
@@ -567,6 +606,7 @@ func lookupFleet(ctx context.Context, src fleetLookup, fleet config.Fleet) (sour
 			return out, err
 		}
 		out.Aircraft = append(out.Aircraft, res.Aircraft...)
+		out.Quota = res.Quota
 	}
 	return out, nil
 }
@@ -718,7 +758,7 @@ func (a *app) assemble(now time.Time) ([]engine.Input, []obs.AirportGauge, []obs
 			groups = append(groups, aircraft.Group{Source: name, Aircraft: aircraft.Fresh(f.aircraft, now, a.maxAge(name))})
 			srcGauge = append(srcGauge, obs.SourceGauge{Source: name, Airport: ap.ICAO, Aircraft: len(f.aircraft)})
 		}
-		merged := aircraft.Merge(groups)
+		merged := a.identity.complete(aircraft.Merge(groups))
 
 		g := obs.AirportGauge{Airport: ap.ICAO}
 		for _, ac := range merged {
@@ -773,7 +813,13 @@ func (a *app) pollSucceeded(r fetched, now time.Time) {
 		byAirport = map[string]feed{}
 		a.feeds[r.source] = byAirport
 	}
-	byAirport[r.airport.ICAO] = feed{at: now, aircraft: r.res.Aircraft}
+	a.identity.learn(r.res.Aircraft, now)
+	list := r.res.Aircraft
+	if r.airport.ICAO != fleetFeed {
+		list = near(list, r.airport)
+	}
+	byAirport[r.airport.ICAO] = feed{at: now, aircraft: list}
+	a.updateQuota(r.source, r.res.Quota, now)
 
 	if h := a.health[r.source]; h != nil && h.failures > 0 {
 		obs.Log(a.log, slog.LevelInfo, obs.EventSourceRecovered, "source reachable again",
